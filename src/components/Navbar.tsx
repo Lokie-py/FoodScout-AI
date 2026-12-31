@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { NAV_LINKS } from "@/data/landing";
 import {
   ChatAssistantIcon,
@@ -12,6 +13,7 @@ import {
 
 export function Navbar() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const pathname = usePathname();
 
   return (
     <header className="sticky top-0 z-50 border-b border-sage/20 bg-cream/95 backdrop-blur-sm">
@@ -58,11 +60,19 @@ export function Navbar() {
               );
             }
 
+            const isActive =
+              item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+
             return (
               <Link
                 key={item.label}
                 href={item.href}
-                className="rounded-md px-3 py-2 text-sm font-medium text-charcoal/85 transition-colors hover:bg-pale-sage/60 hover:text-charcoal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest"
+                aria-current={isActive ? "page" : undefined}
+                className={`rounded-md px-3 py-2 text-sm font-medium transition-colors hover:bg-pale-sage/60 hover:text-charcoal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest ${
+                  isActive
+                    ? "bg-pale-sage/55 text-forest"
+                    : "text-charcoal/85"
+                }`}
               >
                 {item.label}
               </Link>
