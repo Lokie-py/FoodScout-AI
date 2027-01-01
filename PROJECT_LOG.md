@@ -49,3 +49,29 @@ Status: Completed
 
 ### Pending
 - Continue remaining application UI development.
+
+
+
+## Owner Dashboard Integration
+
+- Connected the owner dashboard to Supabase.
+- Authenticated owners can load their assigned establishment.
+- Existing menu items are fetched from the database.
+- Implemented menu item creation and editing.
+- Implemented menu availability updates.
+- Student-facing discovery reflects owner menu changes.
+- Removed the owner dashboard's sample-data dependency.
+- Production build and TypeScript checks passed.
+- Verified Annapurna Home Mess ownership and dashboard data loading.
+
+## Regional Admin Dashboard Integration
+
+- Connected the Regional Admin Dashboard to Supabase.
+- Admins can view establishments within their assigned region.
+- Integrated database-backed establishment status management.
+- Implemented activation, deactivation, and pending approval actions.
+- Added status filtering and establishment search.
+- Dashboard statistics now reflect database records.
+- Verified status persistence after page refresh.
+- Verified inactive establishments disappear from student discovery.
+- Production build and TypeScript checks passed.

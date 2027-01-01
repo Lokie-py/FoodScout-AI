@@ -5,7 +5,7 @@ import { PageShell } from "@/components/PageShell";
 export const metadata: Metadata = {
   title: "Owner Dashboard — FoodScout-AI",
   description:
-    "Manage your establishment menu, prices, and daily availability on FoodScout-AI (demo data).",
+  "Manage your establishment menu, prices, and daily availability on FoodScout-AI.",
 };
 
 export default function OwnerPage() {

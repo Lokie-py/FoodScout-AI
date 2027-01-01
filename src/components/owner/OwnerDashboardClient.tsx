@@ -1,7 +1,9 @@
+
 "use client";
 
-import { useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { createClient } from "@/lib/supabase/client";
 import { DashboardCard } from "@/components/DashboardCard";
 import { FormInput } from "@/components/FormInput";
 import {
@@ -9,17 +11,12 @@ import {
   BuildingIcon,
   CheckCircleIcon,
   ClockIcon,
-  InfoIcon,
   MenuListIcon,
   PencilIcon,
   PlusIcon,
   WalletIcon,
 } from "@/components/Icons";
 import { MenuItemCard } from "@/components/MenuItemCard";
-import {
-  OWNER_ESTABLISHMENT_ID,
-  SAMPLE_ESTABLISHMENTS,
-} from "@/data/establishments";
 import type { DietaryType, MealCategory, MenuItem } from "@/types/food";
 
 const MEAL_CATEGORIES: MealCategory[] = [
@@ -29,14 +26,6 @@ const MEAL_CATEGORIES: MealCategory[] = [
   "Dinner",
 ];
 
-function getUpdatedTimestamp(): string {
-  const time = new Date().toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  return `Today, ${time}`;
-}
-
 interface MenuFormState {
   name: string;
   price: string;
@@ -44,6 +33,32 @@ interface MenuFormState {
   dietary: DietaryType;
   available: boolean;
   description: string;
+}
+
+interface OwnerEstablishment {
+  id: string;
+  slug: string;
+  name: string;
+  type: string;
+  description: string | null;
+  address: string;
+  area: string;
+  owner_display_name: string | null;
+  opening_hours: string | null;
+  status: string;
+  menu_updated_at: string | null;
+  region: { name: string } | null;
+}
+
+interface DatabaseMenuItem {
+  id: string;
+  name: string;
+  description: string | null;
+  price: number;
+  category: string;
+  dietary: string;
+  is_available: boolean;
+  created_at: string;
 }
 
 const EMPTY_FORM: MenuFormState = {
@@ -55,27 +70,171 @@ const EMPTY_FORM: MenuFormState = {
   description: "",
 };
 
-export function OwnerDashboardClient() {
-  // Owners are scoped strictly to their single assigned establishment.
-  const establishment = SAMPLE_ESTABLISHMENTS.find(
-    (item) => item.id === OWNER_ESTABLISHMENT_ID
-  )!;
+function formatTimestamp(value: string | null): string {
+  if (!value) return "Not updated yet";
 
-  const [menuItems, setMenuItems] = useState<MenuItem[]>(establishment.menu);
-  const [lastUpdated, setLastUpdated] = useState<string>(
-    establishment.lastMenuUpdate
-  );
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return "Unknown";
+
+  return date.toLocaleString("en-IN", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function toMenuItem(row: DatabaseMenuItem): MenuItem {
+  return {
+    id: row.id,
+    name: row.name,
+    price: Number(row.price),
+    category: (
+      row.category.charAt(0).toUpperCase() + row.category.slice(1)
+    ) as MealCategory,
+    dietary:
+      row.dietary === "non_vegetarian"
+        ? "Non-Vegetarian"
+        : "Vegetarian",
+    available: row.is_available,
+    description: row.description ?? undefined,
+  };
+}
+
+function toDatabaseCategory(category: MealCategory): string {
+  return category.toLowerCase();
+}
+
+function toDatabaseDietary(dietary: DietaryType): string {
+  return dietary === "Non-Vegetarian"
+    ? "non_vegetarian"
+    : "vegetarian";
+}
+
+function getDisplayType(type: string): string {
+  const labels: Record<string, string> = {
+    mess: "Mess",
+    hotel: "Hotel",
+    canteen: "Canteen",
+    budget_meals: "Budget Meals",
+  };
+
+  return labels[type] ?? type;
+}
+
+export function OwnerDashboardClient() {
+  const supabase = useMemo(() => createClient(), []);
+
+  const [establishment, setEstablishment] =
+    useState<OwnerEstablishment | null>(null);
+  const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
+  const [lastUpdated, setLastUpdated] = useState("Loading...");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [pageError, setPageError] = useState<string | null>(null);
+
   const [activeTab, setActiveTab] = useState<"today" | "manage">("today");
   const [categoryFilter, setCategoryFilter] = useState<"All" | MealCategory>(
     "All"
   );
 
-  // Add / Edit form state
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formState, setFormState] = useState<MenuFormState>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  const loadDashboard = useCallback(async () => {
+    setLoading(true);
+    setPageError(null);
+
+    try {
+      const {
+        data: { user },
+        error: authError,
+      } = await supabase.auth.getUser();
+
+      if (authError) throw authError;
+
+      if (!user) {
+        throw new Error("You are not logged in. Please sign in again.");
+      }
+
+      // RLS restricts this query to the logged-in owner's establishment.
+      const { data: establishmentData, error: establishmentError } =
+        await supabase
+          .from("establishments")
+          .select(
+            `
+              id,
+              slug,
+              name,
+              type,
+              description,
+              address,
+              area,
+              owner_display_name,
+              opening_hours,
+              status,
+              menu_updated_at,
+              region:regions(name)
+            `
+          )
+          .eq("owner_id", user.id)
+          .maybeSingle();
+
+      if (establishmentError) throw establishmentError;
+
+      if (!establishmentData) {
+        throw new Error(
+          "No establishment is assigned to this owner account. Contact your regional admin."
+        );
+      }
+
+      const { data: menuData, error: menuError } = await supabase
+        .from("menu_items")
+        .select(
+          "id, name, description, price, category, dietary, is_available, created_at"
+        )
+        .eq("establishment_id", establishmentData.id)
+        .order("created_at", { ascending: false });
+
+      if (menuError) throw menuError;
+
+      const rawRegion = establishmentData.region as
+        | { name: string }
+        | { name: string }[]
+        | null;
+
+      const region = Array.isArray(rawRegion)
+        ? rawRegion[0] ?? null
+        : rawRegion;
+
+      setEstablishment({
+        ...establishmentData,
+        region,
+      } as OwnerEstablishment);
+
+      setMenuItems(
+        ((menuData ?? []) as DatabaseMenuItem[]).map(toMenuItem)
+      );
+
+      setLastUpdated(formatTimestamp(establishmentData.menu_updated_at));
+    } catch (error) {
+      setPageError(
+        error instanceof Error
+          ? error.message
+          : "Unable to load the owner dashboard."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [supabase]);
+
+  useEffect(() => {
+    void loadDashboard();
+  }, [loadDashboard]);
 
   const availableCount = useMemo(
     () => menuItems.filter((item) => item.available).length,
@@ -83,13 +242,17 @@ export function OwnerDashboardClient() {
   );
 
   const startingPrice = useMemo(() => {
-    const prices = menuItems
+    const availablePrices = menuItems
       .filter((item) => item.available)
       .map((item) => item.price);
-    if (prices.length === 0) {
-      return menuItems.length ? Math.min(...menuItems.map((i) => i.price)) : 0;
+
+    if (availablePrices.length > 0) {
+      return Math.min(...availablePrices);
     }
-    return Math.min(...prices);
+
+    return menuItems.length
+      ? Math.min(...menuItems.map((item) => item.price))
+      : 0;
   }, [menuItems]);
 
   const todaysMenu = useMemo(
@@ -99,6 +262,7 @@ export function OwnerDashboardClient() {
 
   const filteredManagementMenu = useMemo(() => {
     if (categoryFilter === "All") return menuItems;
+
     return menuItems.filter((item) => item.category === categoryFilter);
   }, [menuItems, categoryFilter]);
 
@@ -132,63 +296,185 @@ export function OwnerDashboardClient() {
     setFormError(null);
   };
 
-  const handleToggleAvailability = (id: string) => {
-    setMenuItems((prev) =>
-      prev.map((item) =>
-        item.id === id ? { ...item, available: !item.available } : item
-      )
-    );
-    setLastUpdated(getUpdatedTimestamp());
-    setFeedback("Availability updated in preview state.");
+  const handleToggleAvailability = async (item: MenuItem) => {
+    if (!establishment || saving) return;
+
+    setSaving(true);
+    setFeedback(null);
+    setPageError(null);
+
+    const nextAvailability = !item.available;
+
+    try {
+      const { error } = await supabase
+        .from("menu_items")
+        .update({ is_available: nextAvailability })
+        .eq("id", item.id)
+        .eq("establishment_id", establishment.id);
+
+      if (error) throw error;
+
+      setMenuItems((previous) =>
+        previous.map((current) =>
+          current.id === item.id
+            ? { ...current, available: nextAvailability }
+            : current
+        )
+      );
+
+      setFeedback(
+        `"${item.name}" is now ${
+          nextAvailability ? "available" : "unavailable"
+        }.`
+      );
+
+      await refreshMenuTimestamp();
+    } catch (error) {
+      setPageError(
+        error instanceof Error
+          ? error.message
+          : "Could not update availability."
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleSaveItem = (event: FormEvent<HTMLFormElement>) => {
+  const refreshMenuTimestamp = async () => {
+    if (!establishment) return;
+
+    const { data, error } = await supabase
+      .from("establishments")
+      .select("menu_updated_at")
+      .eq("id", establishment.id)
+      .single();
+
+    if (!error && data) {
+      setLastUpdated(formatTimestamp(data.menu_updated_at));
+    }
+  };
+
+  const handleSaveItem = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
+    if (!establishment || saving) return;
+
     const numericPrice = Number(formState.price);
 
     if (!formState.name.trim()) {
       setFormError("Dish name is required.");
       return;
     }
-    if (!formState.price || Number.isNaN(numericPrice) || numericPrice <= 0) {
-      setFormError("Please enter a valid positive price in ₹.");
+
+    if (
+      !formState.price.trim() ||
+      !Number.isFinite(numericPrice) ||
+      numericPrice <= 0
+    ) {
+      setFormError("Enter a valid positive price in ₹.");
       return;
     }
 
-    if (editingId) {
-      setMenuItems((prev) =>
-        prev.map((item) =>
-          item.id === editingId
-            ? {
-                ...item,
-                name: formState.name.trim(),
-                price: numericPrice,
-                category: formState.category,
-                dietary: formState.dietary,
-                available: formState.available,
-                description: formState.description.trim() || undefined,
-              }
-            : item
-        )
-      );
-      setFeedback(`Updated "${formState.name.trim()}".`);
-    } else {
-      const newItem: MenuItem = {
-        id: `owner-item-${Date.now()}`,
-        name: formState.name.trim(),
-        price: numericPrice,
-        category: formState.category,
-        dietary: formState.dietary,
-        available: formState.available,
-        description: formState.description.trim() || undefined,
-      };
-      setMenuItems((prev) => [newItem, ...prev]);
-      setFeedback(`Added "${newItem.name}" to your menu.`);
-    }
+    setSaving(true);
+    setFormError(null);
+    setFeedback(null);
 
-    setLastUpdated(getUpdatedTimestamp());
-    closeForm();
+    const payload = {
+      name: formState.name.trim(),
+      price: numericPrice,
+      category: toDatabaseCategory(formState.category),
+      dietary: toDatabaseDietary(formState.dietary),
+      is_available: formState.available,
+      description: formState.description.trim() || null,
+    };
+
+    try {
+      if (editingId) {
+        const { data, error } = await supabase
+          .from("menu_items")
+          .update(payload)
+          .eq("id", editingId)
+          .eq("establishment_id", establishment.id)
+          .select(
+            "id, name, description, price, category, dietary, is_available, created_at"
+          )
+          .single();
+
+        if (error) throw error;
+
+        const updatedItem = toMenuItem(data as DatabaseMenuItem);
+
+        setMenuItems((previous) =>
+          previous.map((item) =>
+            item.id === editingId ? updatedItem : item
+          )
+        );
+
+        setFeedback(`Updated "${updatedItem.name}".`);
+      } else {
+        const { data, error } = await supabase
+          .from("menu_items")
+          .insert({
+            establishment_id: establishment.id,
+            ...payload,
+          })
+          .select(
+            "id, name, description, price, category, dietary, is_available, created_at"
+          )
+          .single();
+
+        if (error) throw error;
+
+        const newItem = toMenuItem(data as DatabaseMenuItem);
+
+        setMenuItems((previous) => [newItem, ...previous]);
+        setFeedback(`Added "${newItem.name}" to your menu.`);
+      }
+
+      closeForm();
+      await refreshMenuTimestamp();
+    } catch (error) {
+      setFormError(
+        error instanceof Error
+          ? error.message
+          : "Unable to save the menu item."
+      );
+    } finally {
+      setSaving(false);
+    }
   };
+
+  if (loading) {
+    return (
+      <section className="mx-auto max-w-6xl px-4 py-16 text-center">
+        <p className="text-sm text-charcoal/70">
+          Loading your establishment and menu...
+        </p>
+      </section>
+    );
+  }
+
+  if (pageError && !establishment) {
+    return (
+      <section className="mx-auto max-w-3xl px-4 py-16">
+        <div className="rounded-lg border border-red-200 bg-surface p-6">
+          <h1 className="text-xl font-semibold text-charcoal">
+            Unable to load dashboard
+          </h1>
+          <p className="mt-2 text-sm text-charcoal/75">{pageError}</p>
+          <button
+            type="button"
+            onClick={() => void loadDashboard()}
+            className="mt-4 rounded-md bg-forest px-4 py-2 text-sm font-medium text-white"
+          >
+            Try Again
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  if (!establishment) return null;
 
   return (
     <section className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12 lg:px-8">
@@ -202,19 +488,19 @@ export function OwnerDashboardClient() {
             {establishment.name}
           </h1>
           <p className="mt-1.5 text-sm text-charcoal/75">
-            Manage today&apos;s menu, prices, and dish availability for your
-            assigned establishment only.
+            Manage your menu, prices, and daily availability.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           <Link
-            href={`/establishment/${establishment.id}`}
+            href={`/establishment/${establishment.slug}`}
             className="inline-flex items-center gap-1.5 rounded-md border border-sage/35 bg-surface px-4 py-2 text-sm font-medium text-charcoal transition-colors hover:bg-pale-sage"
           >
             <span>Public Menu Page</span>
             <ArrowRightIcon className="h-4 w-4 shrink-0" />
           </Link>
+
           <button
             type="button"
             onClick={openAddForm}
@@ -226,14 +512,15 @@ export function OwnerDashboardClient() {
         </div>
       </div>
 
-      {/* Demo banner */}
-      <div className="mt-6 flex items-start gap-2.5 rounded-lg border border-sage/35 bg-pale-sage/75 px-4 py-3 text-sm text-charcoal">
-        <InfoIcon className="mt-0.5 h-4 w-4 shrink-0 text-forest" />
-        <p>
-          <span className="font-semibold text-forest">Demo Mode:</span> Changes
-          update the local UI immediately and are not persisted to a database.
-        </p>
-      </div>
+      {/* Error and success messages */}
+      {pageError && (
+        <div
+          role="alert"
+          className="mt-4 rounded-md border border-red-200 bg-surface px-4 py-3 text-sm text-red-700"
+        >
+          {pageError}
+        </div>
+      )}
 
       {feedback && (
         <div
@@ -247,7 +534,7 @@ export function OwnerDashboardClient() {
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="text-xs font-medium text-charcoal/65 underline hover:text-charcoal"
+            className="text-xs font-medium text-charcoal/65 underline"
           >
             Dismiss
           </button>
@@ -277,12 +564,12 @@ export function OwnerDashboardClient() {
         <DashboardCard
           label="Last Menu Update"
           value={lastUpdated}
-          helper="Shown to students"
+          helper="Database timestamp"
           icon={<ClockIcon className="h-4 w-4" />}
         />
       </div>
 
-      {/* Establishment info card */}
+      {/* Establishment information */}
       <div className="mt-6 rounded-lg border border-sage/25 bg-surface p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sage/15 pb-3">
           <div className="flex items-center gap-2">
@@ -302,26 +589,36 @@ export function OwnerDashboardClient() {
               Type &amp; Region
             </dt>
             <dd className="mt-1 text-charcoal">
-              {establishment.type} &middot; {establishment.region}
+              {getDisplayType(establishment.type)} ·{" "}
+              {establishment.region?.name ?? "Not assigned"}
             </dd>
           </div>
+
           <div>
             <dt className="text-xs font-semibold tracking-wider text-sage uppercase">
               Owner Name
             </dt>
-            <dd className="mt-1 text-charcoal">{establishment.ownerName}</dd>
+            <dd className="mt-1 text-charcoal">
+              {establishment.owner_display_name ?? "Account owner"}
+            </dd>
           </div>
+
           <div>
             <dt className="text-xs font-semibold tracking-wider text-sage uppercase">
               Service Hours
             </dt>
-            <dd className="mt-1 text-charcoal/85">{establishment.hours}</dd>
+            <dd className="mt-1 text-charcoal/85">
+              {establishment.opening_hours ?? "Not provided"}
+            </dd>
           </div>
+
           <div>
             <dt className="text-xs font-semibold tracking-wider text-sage uppercase">
-              Address (Sample)
+              Address
             </dt>
-            <dd className="mt-1 text-charcoal/85">{establishment.address}</dd>
+            <dd className="mt-1 text-charcoal/85">
+              {establishment.address}, {establishment.area}
+            </dd>
           </div>
         </dl>
       </div>
@@ -342,6 +639,7 @@ export function OwnerDashboardClient() {
           >
             Today&apos;s Menu ({availableCount})
           </button>
+
           <button
             type="button"
             role="tab"
@@ -358,11 +656,12 @@ export function OwnerDashboardClient() {
         </div>
 
         <p className="text-xs text-charcoal/60">
-          Last updated: <span className="font-medium text-charcoal">{lastUpdated}</span>
+          Last updated:{" "}
+          <span className="font-medium text-charcoal">{lastUpdated}</span>
         </p>
       </div>
 
-      {/* Add / Edit Food Item Form */}
+      {/* Add / Edit form */}
       {formOpen && (
         <form
           onSubmit={handleSaveItem}
@@ -373,10 +672,11 @@ export function OwnerDashboardClient() {
             <h2 className="text-base font-semibold text-charcoal">
               {editingId ? "Edit Food Item" : "Add New Food Item"}
             </h2>
+
             <button
               type="button"
               onClick={closeForm}
-              className="text-xs font-medium text-charcoal/65 underline hover:text-charcoal"
+              className="text-xs font-medium text-charcoal/65 underline"
             >
               Cancel
             </button>
@@ -389,7 +689,7 @@ export function OwnerDashboardClient() {
                 label="Dish Name"
                 value={formState.name}
                 onChange={(name) => {
-                  setFormState((prev) => ({ ...prev, name }));
+                  setFormState((previous) => ({ ...previous, name }));
                   setFormError(null);
                 }}
                 placeholder="e.g., Dal Tadka & 3 Phulkas"
@@ -404,7 +704,7 @@ export function OwnerDashboardClient() {
               min={1}
               value={formState.price}
               onChange={(price) => {
-                setFormState((prev) => ({ ...prev, price }));
+                setFormState((previous) => ({ ...previous, price }));
                 setFormError(null);
               }}
               placeholder="e.g., 80"
@@ -421,17 +721,17 @@ export function OwnerDashboardClient() {
               <select
                 id="owner-item-category"
                 value={formState.category}
-                onChange={(e) =>
-                  setFormState((prev) => ({
-                    ...prev,
-                    category: e.target.value as MealCategory,
+                onChange={(event) =>
+                  setFormState((previous) => ({
+                    ...previous,
+                    category: event.target.value as MealCategory,
                   }))
                 }
                 className="w-full rounded-md border border-sage/35 bg-surface px-3 py-2.5 text-sm text-charcoal focus:border-forest focus:outline-none"
               >
-                {MEAL_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
+                {MEAL_CATEGORIES.map((category) => (
+                  <option key={category} value={category}>
+                    {category}
                   </option>
                 ))}
               </select>
@@ -443,7 +743,10 @@ export function OwnerDashboardClient() {
                 label="Short Description (Optional)"
                 value={formState.description}
                 onChange={(description) =>
-                  setFormState((prev) => ({ ...prev, description }))
+                  setFormState((previous) => ({
+                    ...previous,
+                    description,
+                  }))
                 }
                 placeholder="Briefly describe what is included"
               />
@@ -459,10 +762,10 @@ export function OwnerDashboardClient() {
               <select
                 id="owner-item-dietary"
                 value={formState.dietary}
-                onChange={(e) =>
-                  setFormState((prev) => ({
-                    ...prev,
-                    dietary: e.target.value as DietaryType,
+                onChange={(event) =>
+                  setFormState((previous) => ({
+                    ...previous,
+                    dietary: event.target.value as DietaryType,
                   }))
                 }
                 className="w-full rounded-md border border-sage/35 bg-surface px-3 py-2.5 text-sm text-charcoal focus:border-forest focus:outline-none"
@@ -477,10 +780,10 @@ export function OwnerDashboardClient() {
                 <input
                   type="checkbox"
                   checked={formState.available}
-                  onChange={(e) =>
-                    setFormState((prev) => ({
-                      ...prev,
-                      available: e.target.checked,
+                  onChange={(event) =>
+                    setFormState((previous) => ({
+                      ...previous,
+                      available: event.target.checked,
                     }))
                   }
                   className="h-4 w-4 accent-forest"
@@ -491,19 +794,28 @@ export function OwnerDashboardClient() {
           </div>
 
           {formError && (
-            <p className="mt-3 text-xs font-medium text-charcoal">{formError}</p>
+            <p role="alert" className="mt-3 text-xs font-medium text-red-700">
+              {formError}
+            </p>
           )}
 
           <div className="mt-5 flex flex-wrap gap-2.5">
             <button
               type="submit"
-              className="rounded-md bg-forest px-5 py-2 text-sm font-medium text-surface transition-colors hover:bg-charcoal"
+              disabled={saving}
+              className="rounded-md bg-forest px-5 py-2 text-sm font-medium text-surface transition-colors hover:bg-charcoal disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {editingId ? "Save Changes" : "Add to Menu"}
+              {saving
+                ? "Saving..."
+                : editingId
+                  ? "Save Changes"
+                  : "Add to Menu"}
             </button>
+
             <button
               type="button"
               onClick={closeForm}
+              disabled={saving}
               className="rounded-md border border-sage/35 bg-surface px-5 py-2 text-sm font-medium text-charcoal transition-colors hover:bg-pale-sage"
             >
               Cancel
@@ -512,13 +824,13 @@ export function OwnerDashboardClient() {
         </form>
       )}
 
-      {/* Tab Content */}
+      {/* Menu content */}
       {activeTab === "today" ? (
         <div className="mt-6 space-y-3">
           {todaysMenu.length === 0 ? (
             <div className="rounded-lg border border-sage/25 bg-surface px-6 py-10 text-center text-sm text-charcoal/70">
-              No items are currently marked available for today. Switch to Menu
-              Management to toggle availability.
+              No items are currently marked available for today. Switch to
+              Menu Management to update availability.
             </div>
           ) : (
             todaysMenu.map((item) => (
@@ -541,58 +853,68 @@ export function OwnerDashboardClient() {
         </div>
       ) : (
         <div className="mt-6">
-          {/* Category sub-filter */}
           <div className="mb-4 flex flex-wrap gap-2">
-            {(["All", ...MEAL_CATEGORIES] as const).map((cat) => {
-              const active = categoryFilter === cat;
+            {(["All", ...MEAL_CATEGORIES] as const).map((category) => {
+              const active = categoryFilter === category;
+
               return (
                 <button
-                  key={cat}
+                  key={category}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => setCategoryFilter(cat)}
+                  onClick={() => setCategoryFilter(category)}
                   className={`rounded-md border px-3 py-1 text-xs font-medium transition-colors ${
                     active
                       ? "border-forest bg-pale-sage text-forest"
                       : "border-sage/30 bg-surface text-charcoal hover:bg-pale-sage/60"
                   }`}
                 >
-                  {cat}
+                  {category}
                 </button>
               );
             })}
           </div>
 
           <div className="space-y-3">
-            {filteredManagementMenu.map((item) => (
-              <MenuItemCard
-                key={item.id}
-                item={item}
-                actions={
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleAvailability(item.id)}
-                      className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                        item.available
-                          ? "border-forest/40 bg-pale-sage text-forest hover:bg-pale-sage/80"
-                          : "border-sage/35 bg-surface text-charcoal hover:bg-pale-sage"
-                      }`}
-                    >
-                      {item.available ? "Mark Unavailable" : "Mark Available"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEditForm(item)}
-                      className="inline-flex items-center gap-1 rounded-md border border-sage/35 bg-cream px-2.5 py-1 text-xs font-medium text-charcoal transition-colors hover:bg-pale-sage"
-                    >
-                      <PencilIcon className="h-3.5 w-3.5" />
-                      <span>Edit</span>
-                    </button>
-                  </>
-                }
-              />
-            ))}
+            {filteredManagementMenu.length === 0 ? (
+              <div className="rounded-lg border border-sage/25 bg-surface px-6 py-10 text-center text-sm text-charcoal/70">
+                No menu items found in this category.
+              </div>
+            ) : (
+              filteredManagementMenu.map((item) => (
+                <MenuItemCard
+                  key={item.id}
+                  item={item}
+                  actions={
+                    <>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleToggleAvailability(item)}
+                        className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
+                          item.available
+                            ? "border-forest/40 bg-pale-sage text-forest hover:bg-pale-sage/80"
+                            : "border-sage/35 bg-surface text-charcoal hover:bg-pale-sage"
+                        }`}
+                      >
+                        {item.available
+                          ? "Mark Unavailable"
+                          : "Mark Available"}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openEditForm(item)}
+                        className="inline-flex items-center gap-1 rounded-md border border-sage/35 bg-cream px-2.5 py-1 text-xs font-medium text-charcoal transition-colors hover:bg-pale-sage"
+                      >
+                        <PencilIcon className="h-3.5 w-3.5" />
+                        <span>Edit</span>
+                      </button>
+                    </>
+                  }
+                />
+              ))
+            )}
           </div>
         </div>
       )}

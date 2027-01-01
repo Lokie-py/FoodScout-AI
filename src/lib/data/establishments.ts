@@ -207,3 +207,57 @@ export async function getActiveEstablishments(): Promise<Establishment[]> {
     mapDatabaseEstablishment
   );
 }
+
+
+
+export async function getActiveEstablishmentBySlug(
+  slug: string
+): Promise<Establishment | null> {
+  const supabase = await createClient();
+
+  const { data, error } = await supabase
+    .from("establishments")
+    .select(`
+      id,
+      slug,
+      name,
+      type,
+      description,
+      address,
+      area,
+      owner_display_name,
+      phone,
+      email,
+      opening_hours,
+      rating,
+      image_url,
+      image_alt,
+      highlights,
+      status,
+      menu_updated_at,
+      regions(name),
+      menu_items(
+        id,
+        name,
+        description,
+        price,
+        category,
+        dietary,
+        is_available
+      )
+    `)
+    .eq("slug", slug)
+    .eq("status", "active")
+    .maybeSingle();
+
+  if (error) {
+    console.error("Failed to fetch establishment:", error.message);
+    throw new Error("Unable to load establishment details.");
+  }
+
+  if (!data) return null;
+
+  return mapDatabaseEstablishment(
+    data as unknown as DatabaseEstablishment
+  );
+}
