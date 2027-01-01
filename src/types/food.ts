@@ -1,3 +1,4 @@
+
 export type EstablishmentType =
   | "Mess"
   | "Hotels"
@@ -30,14 +31,14 @@ export interface Establishment {
   address: string;
   area: string;
   region: string;
-  ownerName: string;
-  phone: string;
-  email: string;
-  hours: string;
-  rating: number;
-  distanceKm: number;
+  ownerName: string | null;
+  phone: string | null;
+  email: string | null;
+  hours: string | null;
+  rating: number | null;
+  distanceKm?: number;
   startingPrice: number;
-  image: string;
+  image: string | null;
   alt: string;
   highlights: string[];
   dietaryOptions: DietaryType[];

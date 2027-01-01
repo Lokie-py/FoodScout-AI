@@ -1,9 +1,11 @@
+
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { NAV_LINKS } from "@/data/landing";
+import { createClient } from "@/lib/supabase/client";
 import {
   ChatAssistantIcon,
   CloseIcon,
@@ -13,7 +15,47 @@ import {
 
 export function Navbar() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+
   const pathname = usePathname();
+  const router = useRouter();
+
+  useEffect(() => {
+    const supabase = createClient();
+
+    supabase.auth.getUser().then(({ data, error }) => {
+      if (!error) {
+        setIsAuthenticated(!!data.user);
+      }
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setIsAuthenticated(!!session?.user);
+    });
+
+    return () => subscription.unsubscribe();
+  }, []);
+
+  async function handleLogout() {
+    setIsSigningOut(true);
+
+    const supabase = createClient();
+    const { error } = await supabase.auth.signOut();
+
+    if (error) {
+      console.error("Logout failed:", error.message);
+      setIsSigningOut(false);
+      return;
+    }
+
+    setIsAuthenticated(false);
+    setMobileOpen(false);
+    router.replace("/login");
+    router.refresh();
+  }
 
   return (
     <header className="sticky top-0 z-50 border-b border-sage/20 bg-cream/95 backdrop-blur-sm">
@@ -61,7 +103,9 @@ export function Navbar() {
             }
 
             const isActive =
-              item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+              item.href === "/"
+                ? pathname === "/"
+                : pathname.startsWith(item.href);
 
             return (
               <Link
@@ -78,6 +122,17 @@ export function Navbar() {
               </Link>
             );
           })}
+
+          {isAuthenticated && (
+            <button
+              type="button"
+              onClick={handleLogout}
+              disabled={isSigningOut}
+              className="ml-2 inline-flex items-center justify-center rounded-md border border-sage/40 px-4 py-2 text-sm font-medium text-charcoal transition-colors hover:bg-pale-sage disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {isSigningOut ? "Logging out..." : "Logout"}
+            </button>
+          )}
         </nav>
 
         {/* Mobile menu button */}
@@ -86,7 +141,9 @@ export function Navbar() {
           onClick={() => setMobileOpen((prev) => !prev)}
           aria-expanded={mobileOpen}
           aria-controls="mobile-navigation"
-          aria-label={mobileOpen ? "Close navigation menu" : "Open navigation menu"}
+          aria-label={
+            mobileOpen ? "Close navigation menu" : "Open navigation menu"
+          }
           className="inline-flex items-center justify-center rounded-md border border-sage/30 bg-surface p-2 text-charcoal transition-colors hover:bg-pale-sage md:hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-forest"
         >
           {mobileOpen ? (
@@ -144,6 +201,17 @@ export function Navbar() {
                 </Link>
               );
             })}
+
+            {isAuthenticated && (
+              <button
+                type="button"
+                onClick={handleLogout}
+                disabled={isSigningOut}
+                className="mt-2 rounded-md border border-sage/40 px-3.5 py-2.5 text-left text-sm font-medium text-charcoal transition-colors hover:bg-pale-sage disabled:opacity-60"
+              >
+                {isSigningOut ? "Logging out..." : "Logout"}
+              </button>
+            )}
           </div>
         </nav>
       )}
