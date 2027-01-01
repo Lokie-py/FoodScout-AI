@@ -1,7 +1,10 @@
+
 import { Suspense } from "react";
 import type { Metadata } from "next";
+import { connection } from "next/server";
 import { DiscoverClient } from "@/components/discover/DiscoverClient";
 import { PageShell } from "@/components/PageShell";
+import { getActiveEstablishments } from "@/lib/data/establishments";
 
 export const metadata: Metadata = {
   title: "Discover Food Near You — FoodScout-AI",
@@ -19,11 +22,22 @@ function DiscoverFallback() {
   );
 }
 
+async function DiscoverContent() {
+  // Render time-dependent data at request time.
+  await connection();
+
+  const establishments = await getActiveEstablishments();
+
+  return (
+    <DiscoverClient establishments={establishments} />
+  );
+}
+
 export default function DiscoverPage() {
   return (
     <PageShell>
       <Suspense fallback={<DiscoverFallback />}>
-        <DiscoverClient />
+        <DiscoverContent />
       </Suspense>
     </PageShell>
   );
